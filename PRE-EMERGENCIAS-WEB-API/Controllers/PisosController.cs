@@ -1,4 +1,3 @@
-
 using System.Linq.Expressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
@@ -10,12 +9,14 @@ using PRE_EMERGENCIAS_WEB_API.Models;
 
 namespace PRE_EMERGENCIAS_WEB_API.Controllers;
 
+/// <summary>CRUD del recurso principal: pisos de cada módulo.</summary>
 [ApiController]
 [Route("api/pisos")]
 [Produces("application/json")]
 [Tags("Pisos")]
 public class PisosController(AppDbContext db) : ControllerBase
 {
+    // Errores de SQL Server: 2601/2627 = índice único, 547 = restricción FK o CHECK.
     private const int SqlIndiceUnicoDuplicado = 2601;
     private const int SqlRestriccionUnicaDuplicada = 2627;
     private const int SqlConflictoRestriccion = 547;
@@ -35,10 +36,13 @@ public class PisosController(AppDbContext db) : ControllerBase
     // GET - LISTAR PISOS
     // ==========================================
 
+    /// <summary>Lista los pisos. Por defecto incluye los inactivos para poder verificar las bajas.</summary>
+    /// <param name="soloActivos">true para devolver únicamente pisos activos.</param>
     [HttpGet]
     [EndpointSummary("Listar pisos")]
     [EndpointDescription(
-        "Devuelve todos los pisos con los datos de su módulo.")]
+        "Devuelve todos los pisos con los datos de su módulo. " +
+        "Con soloActivos=true omite los pisos dados de baja (Activo=false).")]
     [ProducesResponseType<List<PisoRespuestaDto>>(
         StatusCodes.Status200OK)]
     [ProducesResponseType<ValidationProblemDetails>(
@@ -63,6 +67,7 @@ public class PisosController(AppDbContext db) : ControllerBase
     // GET - OBTENER PISO POR ID
     // ==========================================
 
+    /// <summary>Obtiene un piso por su identificador.</summary>
     [HttpGet("{id:int}")]
     [EndpointSummary("Obtener piso por ID")]
     [ProducesResponseType<PisoRespuestaDto>(
@@ -132,9 +137,14 @@ public class PisosController(AppDbContext db) : ControllerBase
     // POST - CREAR PISO
     // ==========================================
 
+    /// <summary>Registra un piso en un módulo activo.</summary>
     [HttpPost]
     [Consumes("application/json")]
     [EndpointSummary("Crear piso")]
+    [EndpointDescription(
+        "Crea un piso y devuelve 201 con el encabezado Location apuntando a GET /api/pisos/{id}. " +
+        "El módulo debe existir y estar activo, y la denominación no puede repetirse " +
+        "dentro del mismo módulo (sin distinguir mayúsculas).")]
     [ProducesResponseType<PisoRespuestaDto>(
         StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(
@@ -183,9 +193,13 @@ public class PisosController(AppDbContext db) : ControllerBase
     // PUT - ACTUALIZAR PISO
     // ==========================================
 
+    /// <summary>Modifica todos los campos editables de un piso.</summary>
     [HttpPut("{id:int}")]
     [Consumes("application/json")]
     [EndpointSummary("Actualizar piso")]
+    [EndpointDescription(
+        "Reemplaza ModuloId, Denominacion y Activo. Activo=false registra una baja lógica " +
+        "que conserva el registro. No se puede trasladar un piso a un módulo inactivo.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<ValidationProblemDetails>(
         StatusCodes.Status400BadRequest)]
@@ -208,6 +222,8 @@ public class PisosController(AppDbContext db) : ControllerBase
         var denominacion = dto.Denominacion.Trim();
         var cambiaDeModulo = piso.ModuloId != dto.ModuloId;
 
+        // Solo se exige módulo activo al trasladar: un piso que ya está en un módulo
+        // inactivo puede seguir editándose (por ejemplo, para darlo de baja).
         var error = await ValidarModuloAsync(
             dto.ModuloId, cambiaDeModulo, cancellationToken)
             ?? await ValidarDenominacionUnicaAsync(
@@ -227,8 +243,12 @@ public class PisosController(AppDbContext db) : ControllerBase
     // DELETE - ELIMINAR PISO
     // ==========================================
 
+    /// <summary>Elimina físicamente un piso sin referencias.</summary>
     [HttpDelete("{id:int}")]
     [EndpointSummary("Eliminar piso")]
+    [EndpointDescription(
+        "Eliminación física. Si otro registro hace referencia al piso devuelve 400; " +
+        "en ese caso debe usarse la baja lógica con PUT y Activo=false.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<ProblemDetails>(
         StatusCodes.Status400BadRequest)]
@@ -259,7 +279,8 @@ public class PisosController(AppDbContext db) : ControllerBase
             return Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "El piso tiene referencias.",
-                detail: "No se puede eliminar porque otros registros lo utilizan.");
+                detail: "No se puede eliminar porque otros registros lo utilizan. " +
+                        "Use PUT con Activo=false para darlo de baja.");
         }
 
         return NoContent();
@@ -299,6 +320,8 @@ public class PisosController(AppDbContext db) : ControllerBase
         int? pisoIdExcluido,
         CancellationToken cancellationToken)
     {
+        // La columna usa una intercalación sin distinción de mayúsculas, así que la
+        // comparación se resuelve en SQL Server con el mismo criterio que el índice único.
         var duplicado = await db.Pisos.AnyAsync(p =>
             p.ModuloId == moduloId &&
             p.Denominacion == denominacion &&
@@ -320,11 +343,13 @@ public class PisosController(AppDbContext db) : ControllerBase
             when (NumeroErrorSql(ex) is
                 SqlIndiceUnicoDuplicado or SqlRestriccionUnicaDuplicada)
         {
+            // Otra solicitud guardó la misma denominación entre la validación y el guardado.
             return DenominacionDuplicada();
         }
         catch (DbUpdateException ex)
             when (NumeroErrorSql(ex) == SqlConflictoRestriccion)
         {
+            // El módulo se eliminó entre la validación y el guardado.
             return ErrorValidacion(
                 nameof(CrearPisoDto.ModuloId),
                 "El módulo indicado no existe.");
